@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "smoke": ["tests/ci.test.mjs"],
+  "sensitive": ["Dockerfile", "fuentes/", "scripts/", "tests/"],
+  "families": [
+    {
+      "name": "documentacion",
+      "paths": ["README.md", "AGENTS.md"],
+      "tests": ["tests/ci.test.mjs"]
+    }
+  ]
+}
