@@ -2,7 +2,7 @@ name: Imagen
 
 # Construye, prueba y publica ghcr.io/cenit-digital/ci-infraestructura: las herramientas de la CI de
 # Cenit-Digital/KubernetesInfrastructure para los runners propios (issue KubernetesInfrastructure#68).
-# - Job `imagen` (siempre, sin permisos de escritura): construye, prueba como uid 1001 sin root y escanea.
+# - Job `imagen` (batería completa, sin permisos de escritura): construye, prueba como uid 1001 sin root y escanea.
 # - Job `publicar` (solo push a main o a mano desde main; único con packages: write): publica :sha-<commit> y deja en el
 #   resumen la referencia con digest, que es la que se copia a harness-ci.yml del repo privado.
 # Etiquetas inmutables y nunca `latest`. Acciones fijadas por hash de commit (la versión, en el comentario).
@@ -11,18 +11,16 @@ name: Imagen
 on:
   push:
     branches: [main]
-    paths:
-      - "Dockerfile"
-      - "fuentes/**"
-      - ".github/workflows/imagen.yml"
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "13 3 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  group: imagen-${{ github.ref }}
+  group: imagen-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   # Una publicación a medias no se cancela; las pruebas de un PR, sí.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -32,7 +30,46 @@ env:
   TOPE_BYTES: "2500000000"
 
 jobs:
+  controles:
+    name: Selección, contratos y secretos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      modo: ${{ steps.alcance.outputs.modo }}
+      publicar: ${{ steps.alcance.outputs.publicar }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Determinar la batería y la publicación
+        id: alcance
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: node scripts/ci/imagen.mjs
+      - name: Validar los scripts y los contratos de CI
+        run: |
+          shellcheck scripts/sincronizar.sh fuentes/scripts/bootstrap-control-node.sh scripts/ci/secrets.sh
+          node --test tests/ci.test.mjs .harness/test/ci-report.test.mjs
+      - name: Detectar secretos
+        env:
+          MODO: ${{ steps.alcance.outputs.modo }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci/secrets.sh "$MODO"
+      - name: Mutación de las puertas de selección y publicación
+        if: steps.alcance.outputs.modo == 'full'
+        run: node scripts/ci/mutacion.mjs
+
   imagen:
+    needs: controles
+    if: needs.controles.outputs.modo == 'full'
     name: Construir, probar y escanear
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -148,8 +185,10 @@ jobs:
   # las mismas entradas fijadas que ya se probaron y escanearon allí.
   publicar:
     name: Publicar
-    needs: imagen
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [controles, imagen]
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' && needs.controles.outputs.publicar == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
